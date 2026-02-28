@@ -22,8 +22,6 @@ app.use("/api/auth", authRoutes);
 
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI;
-const RETRY_MS = 5000;
-let isServerStarted = false;
 
 const dnsServers = (process.env.DNS_SERVERS || "8.8.8.8,1.1.1.1")
   .split(",")
@@ -33,27 +31,17 @@ const dnsServers = (process.env.DNS_SERVERS || "8.8.8.8,1.1.1.1")
 dns.setServers(dnsServers);
 console.log(`Using DNS servers: ${dnsServers.join(", ")}`);
 
-const connectMongoWithRetry = async () => {
+const connectMongo = async () => {
   if (!MONGO_URI) {
-    console.error("MONGO_URI is missing in .env");
+    throw new Error("MONGO_URI is missing in environment variables");
+  }
+
+  if (mongoose.connection.readyState === 1) {
     return;
   }
 
-  try {
-    await mongoose.connect(MONGO_URI); // ✅ just pass URI, no options needed
-    console.log("MongoDB connected");
-
-    if (!isServerStarted) {
-      app.listen(PORT, () => {
-        console.log(`Server running on port ${PORT}`);
-      });
-      isServerStarted = true;
-    }
-
-  } catch (err) {
-    console.error(`MongoDB connection error. Retrying in ${RETRY_MS / 1000}s...`, err.message);
-    setTimeout(connectMongoWithRetry, RETRY_MS);
-  }
+  await mongoose.connect(MONGO_URI);
+  console.log("MongoDB connected");
 };
 
 // Health check route
@@ -65,7 +53,28 @@ app.get("/api/health", (req, res) => {
   });
 });
 
+app.use(async (req, res, next) => {
+  try {
+    await connectMongo();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.use(errorHandler);
 
-// Start initial connection attempt
-connectMongoWithRetry();
+if (require.main === module) {
+  connectMongo()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`Server running on port ${PORT}`);
+      });
+    })
+    .catch((error) => {
+      console.error("Failed to start server:", error.message);
+      process.exit(1);
+    });
+}
+
+module.exports = app;
